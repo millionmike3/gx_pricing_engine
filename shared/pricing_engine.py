@@ -127,7 +127,12 @@ class PricingEngine:
                 f"DTI {dti} exceeds the {program or 'standard'} maximum of {max_dti}."
             )
 
-        absolute_rate = self._absolute_rate(rate_type, fico, ltv)
+        # V1 uses the published absolute-rate grid; V2 uses the LLPA grid.
+        absolute_rate = (
+            None
+            if use_llpa_grid
+            else self._absolute_rate(rate_type, fico, ltv)
+        )
         if absolute_rate is not None:
             # Absolute grid already includes FICO/LTV pricing. Do not stack
             # the legacy FICO/LTV tier or LLPA-grid adjustments on top.
