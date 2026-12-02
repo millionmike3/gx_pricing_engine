@@ -11,8 +11,6 @@ STAFF_PRICING_ROLES = {
     "LOAN_OFFICER",
     "UNDERWRITER",
     "INVESTOR",
-    "PROCESSOR",
-    "SERVICING",
 }
 
 
@@ -109,6 +107,20 @@ def require_pricing_access(
         raise HTTPException(
             status_code=403,
             detail="Staff pricing permission is required.",
+        )
+
+    return user
+
+
+def require_borrower_access(
+    user: dict = Depends(get_current_user),
+) -> dict:
+    """Allow only BORROWER accounts to use borrower pricing."""
+
+    if user["role"] != "BORROWER":
+        raise HTTPException(
+            status_code=403,
+            detail="Borrower account access is required.",
         )
 
     return user
