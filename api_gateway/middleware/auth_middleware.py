@@ -4,6 +4,18 @@ import jwt
 from fastapi import Depends, Header, HTTPException
 
 
+STAFF_PRICING_ROLES = {
+    "ADMIN",
+    "OWNER",
+    "STAFF",
+    "LOAN_OFFICER",
+    "UNDERWRITER",
+    "INVESTOR",
+    "PROCESSOR",
+    "SERVICING",
+}
+
+
 GENXBABY_ROLES = {
     "ADMIN",
     "OWNER",
@@ -86,6 +98,20 @@ def get_current_user(
         "user_id": int(subject),
         "role": role,
     }
+
+
+def require_pricing_access(
+    user: dict = Depends(get_current_user),
+) -> dict:
+    """Allow roles authorized to use the staff pricing portal."""
+
+    if user["role"] not in STAFF_PRICING_ROLES:
+        raise HTTPException(
+            status_code=403,
+            detail="Staff pricing permission is required.",
+        )
+
+    return user
 
 
 def require_admin_or_owner(

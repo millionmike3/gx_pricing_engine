@@ -55,6 +55,8 @@ origins = [
     # Vercel team domain
     "https://millionmike3s-projects.vercel.app",
 
+
+    
     # GenXBaby custom frontend domains
     "https://staffpricing.genxbaby.com",
     "https://adminpricing.genxbaby.com",

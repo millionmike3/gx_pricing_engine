@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from api_gateway.server import app
+from api_gateway.middleware.auth_middleware import require_pricing_access
 from shared.borrower_rules import (
     BorrowerValidationError,
     validate_borrower,
@@ -353,7 +354,16 @@ class MatrixLoaderTests(unittest.TestCase):
 class PricingApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._original_dependency_overrides = app.dependency_overrides.copy()
+        app.dependency_overrides[require_pricing_access] = (
+            lambda: {"user_id": 123, "role": "STAFF"}
+        )
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(cls._original_dependency_overrides)
 
     def setUp(self):
         self.payload = {
