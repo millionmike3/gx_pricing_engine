@@ -7,7 +7,10 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from api_gateway.server import app
-from api_gateway.middleware.auth_middleware import require_pricing_access
+from api_gateway.middleware.auth_middleware import (
+    require_borrower_access,
+    require_pricing_access,
+)
 from shared.borrower_rules import (
     BorrowerValidationError,
     validate_borrower,
@@ -358,6 +361,9 @@ class PricingApiTests(unittest.TestCase):
         app.dependency_overrides[require_pricing_access] = (
             lambda: {"user_id": 123, "role": "STAFF"}
         )
+        app.dependency_overrides[require_borrower_access] = (
+            lambda: {"user_id": 456, "role": "BORROWER"}
+        )
         cls.client = TestClient(app)
 
     @classmethod
@@ -398,6 +404,88 @@ class PricingApiTests(unittest.TestCase):
         self.assertIn("v1", body)
         self.assertIn("v2", body)
         self.assertIn("final_rate_diff", body["delta"])
+        self.assertEqual(
+            body["delta"]["final_rate_diff"],
+            round(
+                body["v2"]["final_rate"] - body["v1"]["final_rate"],
+                4,
+            ),
+        )
+
+    def test_borrower_quote_uses_fixed_v2_assumptions(self):
+        response = self.client.post(
+            "/pricing/borrower/quote",
+            json={
+                "fico": 740,
+                "ltv": 75.0,
+                "loan_amount": 250000.0,
+                "property_type": "single_family",
+                "purpose": "purchase",
+                "state": "NY",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        result = response.json()["result"]
+        self.assertEqual(result["version"], 2)
+        self.assertEqual(result["rate_type"], "30yr_fixed")
+        self.assertEqual(result["investor"], "SubstantialFunding")
+        self.assertEqual(result["inputs"]["occupancy"], "primary")
+        self.assertEqual(result["inputs"]["product_type"], "standard")
+        self.assertEqual(result["inputs"]["purpose"], "purchase")
+
+    def test_borrower_quote_rejects_out_of_policy_inputs(self):
+        base_payload = {
+            "fico": 740,
+            "ltv": 75.0,
+            "loan_amount": 250000.0,
+            "property_type": "single_family",
+            "purpose": "purchase",
+        }
+
+        invalid_payloads = [
+            {**base_payload, "fico": True},
+            {**base_payload, "fico": 579},
+            {**base_payload, "fico": 851},
+            {**base_payload, "ltv": 95.1},
+            {**base_payload, "loan_amount": 49999},
+            {**base_payload, "loan_amount": 3000001},
+        ]
+
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                response = self.client.post(
+                    "/pricing/borrower/quote",
+                    json=payload,
+                )
+                self.assertEqual(response.status_code, 422, response.text)
+
+    def test_borrower_quote_rejects_staff_controlled_fields(self):
+        response = self.client.post(
+            "/pricing/borrower/quote",
+            json={
+                "fico": 740,
+                "ltv": 75.0,
+                "loan_amount": 250000.0,
+                "investor": "Bayview",
+                "property_type": "single_family",
+                "purpose": "purchase",
+            },
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_borrower_quote_rejects_unsupported_property_type(self):
+        response = self.client.post(
+            "/pricing/borrower/quote",
+            json={
+                "fico": 740,
+                "ltv": 75.0,
+                "loan_amount": 250000.0,
+                "property_type": "non_warrantable_condo",
+                "purpose": "purchase",
+            },
+        )
+        self.assertEqual(response.status_code, 422)
 
 
 if __name__ == "__main__":

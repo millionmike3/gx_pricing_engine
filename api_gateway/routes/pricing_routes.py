@@ -7,13 +7,15 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel, StrictFloat, StrictInt, StrictStr
+from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr
+from typing import Literal
 
 from shared.engine_registry import get_engines, MatrixActivationError, replace_matrix_and_refresh
 from shared.borrower_rules import validate_borrower, BorrowerValidationError
 from shared.matrix_loader import resolve_matrix_path, validate_matrix
 from api_gateway.middleware.auth_middleware import (
     require_admin_or_owner,
+    require_borrower_access,
     require_pricing_access,
 )
 from api_gateway.services.activity_store import record_activity
@@ -40,6 +42,19 @@ class PricingRequest(BaseModel):
     bankruptcy_seasoning_under_2_years: bool = False
     foreclosure_seasoning_under_3_years: bool = False
     version: int = 1
+
+
+class BorrowerPricingRequest(BaseModel):
+    """Strict public borrower quote inputs; pricing assumptions stay server-side."""
+
+    model_config = {"extra": "forbid"}
+
+    fico: StrictInt = Field(ge=580, le=850)
+    ltv: float = Field(gt=0, le=95)
+    loan_amount: float = Field(ge=50000, le=3000000)
+    property_type: Literal["single_family", "condo", "2_4_unit"] = "single_family"
+    purpose: Literal["purchase", "refinance"] = "purchase"
+    state: str | None = None
 
 
 def _record_event(action, status, started_at, details=None):
@@ -196,6 +211,64 @@ def compare_quote(
             )
         }
     }
+
+@router.post("/borrower/quote")
+def get_borrower_quote(
+    req: BorrowerPricingRequest,
+    _user: dict = Depends(require_borrower_access),
+):
+    """Calculate a borrower quote using fixed, server-controlled assumptions."""
+
+    started_at = time.perf_counter()
+
+    try:
+        borrower_params = validate_borrower(
+            req.model_dump(exclude_none=True)
+        )
+    except BorrowerValidationError as exc:
+        _record_event(
+            action="BORROWER_QUOTE_VALIDATION_FAILED",
+            status="FAILURE",
+            started_at=started_at,
+            details={"stage": "REQUEST_VALIDATION"},
+        )
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    # Borrowers cannot select investor, occupancy, product, rate type,
+    # engine version, or underwriting overlays through this endpoint.
+    params = {
+        **borrower_params,
+        "purpose": req.purpose,
+        "investor": "SubstantialFunding",
+        "occupancy": "primary",
+        "product_type": "standard",
+        "rate_type": "30yr_fixed",
+        "version": 2,
+    }
+
+    try:
+        _, engine_v2 = get_engines()
+        result = engine_v2.calculate_price(params)
+
+        _record_event(
+            action="BORROWER_QUOTE",
+            status="SUCCESS",
+            started_at=started_at,
+            details={"engine_version": 2},
+        )
+
+        # Preserve the response shape expected by the borrower frontend.
+        return {"result": result}
+
+    except (ValueError, FileNotFoundError) as exc:
+        _record_event(
+            action="BORROWER_QUOTE_REJECTED",
+            status="FAILURE",
+            started_at=started_at,
+            details={"stage": "PRICE_CALCULATION"},
+        )
+        raise HTTPException(status_code=422, detail=str(exc))
+
 
 class BaseRateUpdate(BaseModel):
     product_type: StrictStr
