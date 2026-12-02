@@ -17,6 +17,7 @@ from api_gateway.middleware.auth_middleware import (
     require_admin_or_owner,
     require_borrower_access,
     require_pricing_access,
+    require_processor_quote_access,
 )
 from api_gateway.services.activity_store import record_activity
 
@@ -55,6 +56,67 @@ class BorrowerPricingRequest(BaseModel):
     property_type: Literal["single_family", "condo", "2_4_unit"] = "single_family"
     purpose: Literal["purchase", "refinance"] = "purchase"
     state: str | None = None
+
+
+class ProcessorPricingRequest(BaseModel):
+    """Strict manual loan inputs for standalone processor quotes."""
+
+    model_config = {"extra": "forbid"}
+
+    fico: StrictInt = Field(ge=300, le=850)
+    ltv: StrictFloat | StrictInt = Field(
+        gt=0, le=100, allow_inf_nan=False
+    )
+    loan_amount: StrictFloat | StrictInt = Field(
+        ge=50000, le=3000000, allow_inf_nan=False
+    )
+    property_type: Literal[
+        "single_family",
+        "condo",
+        "non_warrantable_condo",
+        "2_4_unit",
+    ] = "single_family"
+    occupancy: Literal[
+        "primary",
+        "second_home",
+        "investment",
+    ] = "primary"
+    purpose: Literal[
+        "purchase",
+        "refinance",
+        "cash_out",
+        "delayed_financing",
+    ] = "purchase"
+    dti: StrictFloat | StrictInt | None = Field(
+        default=None, gt=0, le=65, allow_inf_nan=False
+    )
+    dscr: StrictFloat | StrictInt | None = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
+    state: StrictStr | None = None
+
+
+def _record_processor_quote_event(user, action, status, started_at):
+    """Record processor identity and safe metadata, never loan-level inputs."""
+
+    duration_ms = max(
+        0,
+        int((time.perf_counter() - started_at) * 1000),
+    )
+
+    try:
+        record_activity(
+            action=action,
+            module="PRICING",
+            actor_role=user.get("role", "UNKNOWN"),
+            actor_id=user.get("user_id"),
+            details={"engine_version": 2},
+            status=status,
+            duration_ms=duration_ms,
+        )
+    except Exception:
+        # Activity logging must never change quote behavior.
+        pass
 
 
 def _record_event(action, status, started_at, details=None):
@@ -266,6 +328,60 @@ def get_borrower_quote(
             status="FAILURE",
             started_at=started_at,
             details={"stage": "PRICE_CALCULATION"},
+        )
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/processor/quote")
+def get_processor_quote(
+    req: ProcessorPricingRequest,
+    user: dict = Depends(require_processor_quote_access),
+):
+    """Generate a standalone V2 quote from manually entered loan details."""
+
+    started_at = time.perf_counter()
+
+    try:
+        normalized = validate_borrower(
+            req.model_dump(exclude_none=True)
+        )
+    except BorrowerValidationError as exc:
+        _record_processor_quote_event(
+            user=user,
+            action="PROCESSOR_QUOTE_VALIDATION_FAILED",
+            status="FAILURE",
+            started_at=started_at,
+        )
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    # Pricing assumptions and engine selection remain server-controlled.
+    params = {
+        **normalized,
+        "purpose": req.purpose,
+        "investor": "SubstantialFunding",
+        "product_type": "standard",
+        "rate_type": "30yr_fixed",
+        "version": 2,
+    }
+
+    try:
+        _, engine_v2 = get_engines()
+        result = engine_v2.calculate_price(params)
+
+        _record_processor_quote_event(
+            user=user,
+            action="PROCESSOR_QUOTE",
+            status="SUCCESS",
+            started_at=started_at,
+        )
+        return {"result": result}
+
+    except (ValueError, FileNotFoundError) as exc:
+        _record_processor_quote_event(
+            user=user,
+            action="PROCESSOR_QUOTE_REJECTED",
+            status="FAILURE",
+            started_at=started_at,
         )
         raise HTTPException(status_code=422, detail=str(exc))
 

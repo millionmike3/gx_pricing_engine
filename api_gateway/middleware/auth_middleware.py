@@ -126,6 +126,20 @@ def require_borrower_access(
     return user
 
 
+def require_processor_quote_access(
+    user: dict = Depends(get_current_user),
+) -> dict:
+    """Allow only PROCESSOR accounts to generate standalone processor quotes."""
+
+    if user["role"] != "PROCESSOR":
+        raise HTTPException(
+            status_code=403,
+            detail="Processor quote permission is required.",
+        )
+
+    return user
+
+
 def require_admin_or_owner(
     user: dict = Depends(get_current_user),
 ) -> dict:
