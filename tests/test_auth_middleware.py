@@ -8,8 +8,10 @@ from fastapi import HTTPException
 
 from api_gateway.middleware.auth_middleware import (
     GENXBABY_ROLES,
+    STAFF_PRICING_ROLES,
     get_current_user,
     require_admin_or_owner,
+    require_pricing_access,
 )
 
 
@@ -110,6 +112,37 @@ class AuthMiddlewareTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as context:
             require_admin_or_owner({"user_id": 123, "role": "BORROWER"})
         self.assertEqual(context.exception.status_code, 403)
+
+
+    def test_staff_pricing_roles_include_processor_and_servicing(self):
+        expected = {
+            "ADMIN",
+            "OWNER",
+            "STAFF",
+            "LOAN_OFFICER",
+            "UNDERWRITER",
+            "INVESTOR",
+            "PROCESSOR",
+            "SERVICING",
+        }
+        self.assertEqual(STAFF_PRICING_ROLES, expected)
+
+        for role in sorted(expected):
+            with self.subTest(role=role):
+                user = {"user_id": 123, "role": role}
+                self.assertEqual(require_pricing_access(user), user)
+
+    def test_borrower_is_denied_staff_pricing_access(self):
+        with self.assertRaises(HTTPException) as context:
+            require_pricing_access({"user_id": 123, "role": "BORROWER"})
+        self.assertEqual(context.exception.status_code, 403)
+
+    def test_processor_and_servicing_remain_denied_admin_access(self):
+        for role in ("PROCESSOR", "SERVICING", "STAFF", "INVESTOR"):
+            with self.subTest(role=role):
+                with self.assertRaises(HTTPException) as context:
+                    require_admin_or_owner({"user_id": 123, "role": role})
+                self.assertEqual(context.exception.status_code, 403)
 
 
 if __name__ == "__main__":

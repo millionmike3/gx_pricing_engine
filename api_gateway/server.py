@@ -55,6 +55,8 @@ origins = [
     # Vercel team domain
     "https://millionmike3s-projects.vercel.app",
 
+    "https://staffpricing.genxbaby.com",
+
     # Local development
     "http://localhost:3000",
 ]

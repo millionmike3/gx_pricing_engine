@@ -12,7 +12,10 @@ from pydantic import BaseModel, StrictFloat, StrictInt, StrictStr
 from shared.engine_registry import get_engines, MatrixActivationError, replace_matrix_and_refresh
 from shared.borrower_rules import validate_borrower, BorrowerValidationError
 from shared.matrix_loader import resolve_matrix_path, validate_matrix
-from api_gateway.middleware.auth_middleware import require_admin_or_owner
+from api_gateway.middleware.auth_middleware import (
+    require_admin_or_owner,
+    require_pricing_access,
+)
 from api_gateway.services.activity_store import record_activity
 
 
@@ -74,7 +77,10 @@ def normalized_params(req: PricingRequest):
 
 
 @router.post("/quote")
-def get_quote(req: PricingRequest):
+def get_quote(
+    req: PricingRequest,
+    _user: dict = Depends(require_pricing_access),
+):
     started_at = time.perf_counter()
 
     if req.version not in (1, 2):
@@ -135,7 +141,10 @@ def get_quote(req: PricingRequest):
 
 
 @router.post("/quote/compare")
-def compare_quote(req: PricingRequest):
+def compare_quote(
+    req: PricingRequest,
+    _user: dict = Depends(require_pricing_access),
+):
     started_at = time.perf_counter()
 
     try:
