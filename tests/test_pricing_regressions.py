@@ -34,6 +34,16 @@ class BorrowerValidationTests(unittest.TestCase):
         self.assertEqual(result["occupancy"], "primary")
         self.assertEqual(result["property_type"], "single_family")
 
+    def test_fico_below_580_is_rejected(self):
+        data = {**self.valid, "fico": 579}
+        with self.assertRaisesRegex(BorrowerValidationError, "580 and 850"):
+            validate_borrower(data)
+
+    def test_fico_of_580_is_accepted(self):
+        data = {**self.valid, "fico": 580}
+        result = validate_borrower(data)
+        self.assertEqual(result["fico"], 580)
+
     def test_missing_required_field_is_rejected(self):
         with self.assertRaises(BorrowerValidationError):
             validate_borrower({"fico": 740, "ltv": 75})

@@ -11,6 +11,8 @@ STAFF_PRICING_ROLES = {
     "LOAN_OFFICER",
     "UNDERWRITER",
     "INVESTOR",
+    "PROCESSOR",
+    "SERVICING",
 }
 
 

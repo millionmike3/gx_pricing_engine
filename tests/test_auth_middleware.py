@@ -115,7 +115,7 @@ class AuthMiddlewareTests(unittest.TestCase):
         self.assertEqual(context.exception.status_code, 403)
 
 
-    def test_only_six_authorized_roles_can_access_staff_pricing(self):
+    def test_all_eight_staff_roles_can_access_staff_pricing(self):
         expected = {
             "ADMIN",
             "OWNER",
@@ -123,6 +123,8 @@ class AuthMiddlewareTests(unittest.TestCase):
             "LOAN_OFFICER",
             "UNDERWRITER",
             "INVESTOR",
+            "PROCESSOR",
+            "SERVICING",
         }
         self.assertEqual(STAFF_PRICING_ROLES, expected)
 
@@ -131,12 +133,10 @@ class AuthMiddlewareTests(unittest.TestCase):
                 user = {"user_id": 123, "role": role}
                 self.assertEqual(require_pricing_access(user), user)
 
-    def test_borrower_processor_and_servicing_are_denied_staff_pricing(self):
-        for role in ("BORROWER", "PROCESSOR", "SERVICING"):
-            with self.subTest(denied_role=role):
-                with self.assertRaises(HTTPException) as context:
-                    require_pricing_access({"user_id": 123, "role": role})
-                self.assertEqual(context.exception.status_code, 403)
+    def test_borrower_is_denied_staff_pricing(self):
+        with self.assertRaises(HTTPException) as context:
+            require_pricing_access({"user_id": 123, "role": "BORROWER"})
+        self.assertEqual(context.exception.status_code, 403)
 
     def test_borrower_guard_allows_only_borrower(self):
         borrower = {"user_id": 123, "role": "BORROWER"}
