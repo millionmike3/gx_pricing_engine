@@ -47,8 +47,8 @@ def validate_borrower(data: Dict[str, Any]) -> Dict[str, Any]:
         if not math.isfinite(value):
             raise BorrowerValidationError(f"{label} must be finite.")
 
-    if fico < 300 or fico > 850:
-        raise BorrowerValidationError("FICO score must be between 300 and 850.")
+    if fico < 580 or fico > 850:
+        raise BorrowerValidationError("FICO score must be between 580 and 850.")
     if ltv <= 0 or ltv > 100:
         raise BorrowerValidationError("LTV must be greater than 0 and no more than 100.")
     if dti is not None and (dti <= 0 or dti > 65):

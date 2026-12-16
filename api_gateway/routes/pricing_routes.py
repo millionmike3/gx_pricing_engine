@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field, StrictFloat, StrictInt, StrictStr
 from typing import Literal
 
-from shared.engine_registry import get_engines, MatrixActivationError, replace_matrix_and_refresh
+from shared.engine_registry import get_engines, MatrixActivationError, replace_matrix_and_refresh, matrix_update_lock
 from shared.borrower_rules import validate_borrower, BorrowerValidationError
 from shared.matrix_loader import resolve_matrix_path, validate_matrix
 from api_gateway.middleware.auth_middleware import (
@@ -309,6 +309,130 @@ def _record_base_rate_event(user, status):
         pass
 
 
+def _record_matrix_section_event(user, action, status, section_key):
+    """Record section-edit metadata without affecting the API response."""
+    try:
+        record_activity(
+            action=action,
+            module="PRICING",
+            actor_role=user.get("role", "UNKNOWN"),
+            actor_id=user.get("user_id"),
+            details={"section": section_key},
+            status=status,
+        )
+    except Exception:
+        pass
+
+
+def _save_admin_matrix_section(section_key, section, user, action):
+    """Atomically replace one validated section in the active pricing matrix."""
+    if not isinstance(section, dict):
+        raise HTTPException(
+            status_code=422,
+            detail="The matrix section must be a JSON object.",
+        )
+
+    with matrix_update_lock():
+        matrix_path, matrix = _base_rate_matrix()
+        matrix[section_key] = section
+
+        try:
+            validate_matrix(matrix)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Updated pricing matrix failed validation: {exc}",
+            )
+
+        temp_path = None
+
+        try:
+            matrix_path.parent.mkdir(parents=True, exist_ok=True)
+
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                suffix=".json",
+                prefix="pricing_matrix_",
+                dir=str(matrix_path.parent),
+                delete=False,
+            ) as temp_file:
+                json.dump(matrix, temp_file, indent=4, ensure_ascii=False)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+                temp_path = Path(temp_file.name)
+
+            replace_matrix_and_refresh(temp_path, matrix_path)
+            temp_path = None
+            _record_matrix_section_event(
+                user, action, "SUCCESS", section_key
+            )
+
+            return matrix[section_key]
+
+        except (OSError, MatrixActivationError):
+            _record_matrix_section_event(
+                user, action, "FAILURE", section_key
+            )
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to save and activate the updated pricing matrix.",
+            )
+
+        finally:
+            if temp_path and temp_path.exists():
+                temp_path.unlink(missing_ok=True)
+
+
+@router.get("/admin/borrower-rules")
+def get_admin_borrower_rules(
+    _user: dict = Depends(require_admin_or_owner),
+):
+    """Return the editable eligibility rules."""
+    _, matrix = _base_rate_matrix()
+    return {"section": matrix["eligibilityRules"]}
+
+
+@router.put("/admin/borrower-rules")
+def update_admin_borrower_rules(
+    section: dict,
+    user: dict = Depends(require_admin_or_owner),
+):
+    """Replace eligibility rules while preserving every other matrix section."""
+    saved = _save_admin_matrix_section(
+        "eligibilityRules",
+        section,
+        user,
+        "BORROWER_RULES_UPDATE",
+    )
+    return {"status": "ok", "section": saved}
+
+
+@router.get("/admin/llpa")
+def get_admin_llpa(
+    _user: dict = Depends(require_admin_or_owner),
+):
+    """Return the editable LLPA matrix section."""
+    _, matrix = _base_rate_matrix()
+    return {"section": matrix["llpa"]}
+
+
+@router.put("/admin/llpa")
+def update_admin_llpa(
+    section: dict,
+    user: dict = Depends(require_admin_or_owner),
+):
+    """Replace LLPA data while preserving every other matrix section."""
+    saved = _save_admin_matrix_section(
+        "llpa",
+        section,
+        user,
+        "LLPA_UPDATE",
+    )
+    return {"status": "ok", "section": saved}
+
+
+
 @router.get("/base-rates")
 def get_base_rates(
     _user: dict = Depends(require_admin_or_owner),
@@ -344,59 +468,60 @@ def update_base_rate(
             detail="base_rate must be a finite positive number.",
         )
 
-    matrix_path, matrix = _base_rate_matrix()
+    with matrix_update_lock():
+        matrix_path, matrix = _base_rate_matrix()
 
-    if update.product_type not in matrix["baseRates"]:
-        raise HTTPException(
-            status_code=404,
-            detail="Unknown product_type. Existing base rates were not changed.",
-        )
+        if update.product_type not in matrix["baseRates"]:
+            raise HTTPException(
+                status_code=404,
+                detail="Unknown product_type. Existing base rates were not changed.",
+            )
 
-    matrix["baseRates"][update.product_type] = numeric_rate
+        matrix["baseRates"][update.product_type] = numeric_rate
 
-    try:
-        validate_matrix(matrix)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=f"Updated pricing matrix failed validation: {exc}",
-        )
+        try:
+            validate_matrix(matrix)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Updated pricing matrix failed validation: {exc}",
+            )
 
-    temp_path = None
-
-    try:
-        matrix_path.parent.mkdir(parents=True, exist_ok=True)
-
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            suffix=".json",
-            prefix="pricing_matrix_",
-            dir=str(matrix_path.parent),
-            delete=False,
-        ) as temp_file:
-            json.dump(matrix, temp_file, indent=4, ensure_ascii=False)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-            temp_path = Path(temp_file.name)
-
-        replace_matrix_and_refresh(temp_path, matrix_path)
         temp_path = None
-        _record_base_rate_event(user, "SUCCESS")
 
-        return {
-            "status": "ok",
-            "product_type": update.product_type,
-            "base_rate": matrix["baseRates"][update.product_type],
-        }
+        try:
+            matrix_path.parent.mkdir(parents=True, exist_ok=True)
 
-    except (OSError, MatrixActivationError):
-        _record_base_rate_event(user, "FAILURE")
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to save the updated base rate.",
-        )
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                suffix=".json",
+                prefix="pricing_matrix_",
+                dir=str(matrix_path.parent),
+                delete=False,
+            ) as temp_file:
+                json.dump(matrix, temp_file, indent=4, ensure_ascii=False)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+                temp_path = Path(temp_file.name)
 
-    finally:
-        if temp_path and temp_path.exists():
-            temp_path.unlink(missing_ok=True)
+            replace_matrix_and_refresh(temp_path, matrix_path)
+            temp_path = None
+            _record_base_rate_event(user, "SUCCESS")
+
+            return {
+                "status": "ok",
+                "product_type": update.product_type,
+                "base_rate": matrix["baseRates"][update.product_type],
+            }
+
+        except (OSError, MatrixActivationError):
+            _record_base_rate_event(user, "FAILURE")
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to save the updated base rate.",
+            )
+
+        finally:
+            if temp_path and temp_path.exists():
+                temp_path.unlink(missing_ok=True)
