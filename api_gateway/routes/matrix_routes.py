@@ -8,7 +8,7 @@ from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
 from api_gateway.middleware.auth_middleware import require_admin_or_owner
 from api_gateway.services.activity_store import record_activity
 from shared.matrix_loader import load_matrix as load_validated_matrix, validate_matrix
-from shared.engine_registry import MatrixActivationError, replace_matrix_and_refresh
+from shared.engine_registry import MatrixActivationError, replace_matrix_and_refresh, matrix_update_lock
 from fastapi.responses import JSONResponse
 
 
@@ -189,57 +189,58 @@ async def upload_matrix(
         )
 
     # Create the destination directory if necessary.
-    MATRIX_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with matrix_update_lock():
+        MATRIX_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-    temp_path = None
-
-    try:
-        # Write to a temporary file in the same directory.
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            suffix=".json",
-            prefix="pricing_matrix_",
-            dir=str(MATRIX_PATH.parent),
-            delete=False
-        ) as temp_file:
-
-            json.dump(
-                data,
-                temp_file,
-                indent=4,
-                ensure_ascii=False
-            )
-
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-
-            temp_path = Path(temp_file.name)
-
-        # Replace the active matrix and refresh engines with rollback protection.
-        replace_matrix_and_refresh(temp_path, MATRIX_PATH)
         temp_path = None
 
-        # Record metadata only, after the matrix replacement succeeds.
-        _record_matrix_event(
-            action="MATRIX_UPLOAD",
-            status="SUCCESS",
-            user=_user,
-            details={"sections": list(data.keys())},
-        )
+        try:
+            # Write to a temporary file in the same directory.
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                suffix=".json",
+                prefix="pricing_matrix_",
+                dir=str(MATRIX_PATH.parent),
+                delete=False
+            ) as temp_file:
 
-        return {
-            "status": "ok",
-            "message": "Pricing matrix successfully updated.",
-            "sections": list(data.keys())
-        }
+                json.dump(
+                    data,
+                    temp_file,
+                    indent=4,
+                    ensure_ascii=False
+                )
 
-    except (OSError, MatrixActivationError):
-        raise HTTPException(
-            status_code=500,
-            detail="Unable to save and activate pricing matrix."
-        )
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
 
-    finally:
-        if temp_path and temp_path.exists():
-            temp_path.unlink(missing_ok=True)
+                temp_path = Path(temp_file.name)
+
+            # Replace the active matrix and refresh engines with rollback protection.
+            replace_matrix_and_refresh(temp_path, MATRIX_PATH)
+            temp_path = None
+
+            # Record metadata only, after the matrix replacement succeeds.
+            _record_matrix_event(
+                action="MATRIX_UPLOAD",
+                status="SUCCESS",
+                user=_user,
+                details={"sections": list(data.keys())},
+            )
+
+            return {
+                "status": "ok",
+                "message": "Pricing matrix successfully updated.",
+                "sections": list(data.keys())
+            }
+
+        except (OSError, MatrixActivationError):
+            raise HTTPException(
+                status_code=500,
+                detail="Unable to save and activate pricing matrix."
+            )
+
+        finally:
+            if temp_path and temp_path.exists():
+                temp_path.unlink(missing_ok=True)

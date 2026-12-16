@@ -2,6 +2,7 @@ import os
 import tempfile
 from pathlib import Path
 from threading import RLock
+from contextlib import contextmanager
 
 from shared.matrix_loader import resolve_matrix_path
 from shared.pricing_engine import PricingEngine
@@ -49,55 +50,63 @@ def refresh_engines(matrix_path=None):
 
 
 
+@contextmanager
+def matrix_update_lock():
+    """Serialize complete matrix read/validate/write transactions in this process."""
+    with _lock:
+        yield
+
+
 class MatrixActivationError(RuntimeError):
     """Raised when a replaced matrix cannot be activated safely."""
 
 
 def replace_matrix_and_refresh(temp_path, matrix_path):
     """Atomically replace the matrix and restore it if engine refresh fails."""
-    temp_path = Path(temp_path)
-    matrix_path = Path(matrix_path)
+    with _lock:
+        temp_path = Path(temp_path)
+        matrix_path = Path(matrix_path)
 
-    previous_bytes = (
-        matrix_path.read_bytes() if matrix_path.exists() else None
-    )
+        previous_bytes = (
+            matrix_path.read_bytes() if matrix_path.exists() else None
+        )
 
-    os.replace(temp_path, matrix_path)
-
-    try:
-        return refresh_engines(matrix_path)
-    except Exception as exc:
-        rollback_path = None
+        os.replace(temp_path, matrix_path)
 
         try:
-            if previous_bytes is None:
-                matrix_path.unlink(missing_ok=True)
-            else:
-                with tempfile.NamedTemporaryFile(
-                    mode="wb",
-                    prefix="pricing_matrix_rollback_",
-                    suffix=".json",
-                    dir=str(matrix_path.parent),
-                    delete=False,
-                ) as rollback_file:
-                    rollback_file.write(previous_bytes)
-                    rollback_file.flush()
-                    os.fsync(rollback_file.fileno())
-                    rollback_path = Path(rollback_file.name)
+            return refresh_engines(matrix_path)
+        except Exception as exc:
+            rollback_path = None
 
-                os.replace(rollback_path, matrix_path)
-                rollback_path = None
+            try:
+                if previous_bytes is None:
+                    matrix_path.unlink(missing_ok=True)
+                else:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb",
+                        prefix="pricing_matrix_rollback_",
+                        suffix=".json",
+                        dir=str(matrix_path.parent),
+                        delete=False,
+                    ) as rollback_file:
+                        rollback_file.write(previous_bytes)
+                        rollback_file.flush()
+                        os.fsync(rollback_file.fileno())
+                        rollback_path = Path(rollback_file.name)
 
-        except Exception as rollback_exc:
+                    os.replace(rollback_path, matrix_path)
+                    rollback_path = None
+
+            except Exception as rollback_exc:
+                raise MatrixActivationError(
+                    "Engine refresh failed and the previous matrix "
+                    "could not be restored."
+                ) from rollback_exc
+
+            finally:
+                if rollback_path is not None:
+                    rollback_path.unlink(missing_ok=True)
+
             raise MatrixActivationError(
-                "Engine refresh failed and the previous matrix "
-                "could not be restored."
-            ) from rollback_exc
-
-        finally:
-            if rollback_path is not None:
-                rollback_path.unlink(missing_ok=True)
-
-        raise MatrixActivationError(
-            "Engine refresh failed. The previous matrix was restored."
-        ) from exc
+                "Engine refresh failed. The previous matrix was restored."
+            ) from exc
