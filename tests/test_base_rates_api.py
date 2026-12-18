@@ -68,11 +68,34 @@ class BaseRatesApiTests(unittest.TestCase):
         returned = response.json()
         expected = self.original_matrix["baseRates"]
 
-        self.assertEqual(len(returned), len(expected))
         self.assertEqual(
-            {item["product_type"]: item["base_rate"] for item in returned},
+            len(returned["base_rates"]),
+            len(expected),
+        )
+        self.assertEqual(
+            {
+                item["product_type"]: item["base_rate"]
+                for item in returned["base_rates"]
+            },
             expected,
         )
+
+    def test_admin_can_read_absolute_grids_without_fabricated_products(self):
+        response = self.client.get("/pricing/base-rates")
+
+        self.assertEqual(response.status_code, 200, response.text)
+
+        returned_grids = response.json()["absolute_rate_grids"]
+        expected_grids = self.original_matrix.get("absoluteRateGrids", {})
+
+        self.assertEqual(returned_grids, expected_grids)
+        self.assertEqual(set(returned_grids), set(expected_grids))
+
+        for product_type in self.original_matrix["baseRates"]:
+            if product_type in expected_grids:
+                self.assertIn(product_type, returned_grids)
+            else:
+                self.assertNotIn(product_type, returned_grids)
 
     def test_admin_can_update_one_base_rate(self):
         product_type = next(iter(self.original_matrix["baseRates"]))

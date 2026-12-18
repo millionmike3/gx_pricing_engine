@@ -437,13 +437,16 @@ def update_admin_llpa(
 def get_base_rates(
     _user: dict = Depends(require_admin_or_owner),
 ):
-    """Return editable base rates to authorized administrators."""
+    """Return product base rates and configured absolute rate grids."""
     _, matrix = _base_rate_matrix()
 
-    return [
-        {"product_type": key, "base_rate": value}
-        for key, value in matrix["baseRates"].items()
-    ]
+    return {
+        "base_rates": [
+            {"product_type": key, "base_rate": value}
+            for key, value in matrix["baseRates"].items()
+        ],
+        "absolute_rate_grids": matrix.get("absoluteRateGrids", {}),
+    }
 
 
 @router.put("/base-rates")
